@@ -489,6 +489,20 @@ $iList = $wtk.IndexOf('Set-WinUserLanguageList -LanguageList')
 Assert ($iOpt -gt 0 -and $iList -gt $iOpt -and $wtk.IndexOf("Keep the regional format (check)") -gt $wtk.IndexOf('Set-Culture -CultureInfo')) 'worker keeps the format before the list changes and checks it again after Set-Culture'
 
 # ------------------------------------------------------------------------------------------------
+Write-Host 'Data folder trust (C:\ProgramData\LanguageProfile)'
+$rule = { param($sid, $rights, $allow = $true) [pscustomobject]@{ Sid = $sid; Rights = [int64]$rights; Allow = $allow } }
+$ok = @((& $rule 'S-1-5-18' 0x1F01FF), (& $rule 'S-1-5-32-544' 0x1F01FF))
+Assert ($null -eq (Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules $ok -IsLink $false -AdminSids @())) 'SYSTEM + Administrators only, owned by Administrators: trusted'
+Assert ((Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules $ok -IsLink $true -AdminSids @()) -like '*link*') 'a link in its place is not trusted'
+Assert ((Get-LPDataRootProblem -OwnerSid 'S-1-5-21-1-2-3-1104' -Rules $ok -IsLink $false -AdminSids @()) -like '*owned by S-1-5-21-1-2-3-1104*') 'a folder a standard user created first is not trusted'
+Assert ($null -eq (Get-LPDataRootProblem -OwnerSid 'S-1-5-21-1-2-3-2001' -Rules $ok -IsLink $false -AdminSids @('S-1-5-21-1-2-3-2001'))) 'owned by an administrator account: trusted'
+Assert ((Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules ($ok + (& $rule 'S-1-5-32-545' 0x6)) -IsLink $false -AdminSids @()) -like '*S-1-5-32-545 can change it*') 'Users with create files/folders (ProgramData default inheritance): not trusted'
+Assert ($null -eq (Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules ($ok + (& $rule 'S-1-5-32-545' 0x1200A9)) -IsLink $false -AdminSids @())) 'Users with read and execute only: trusted'
+Assert ($null -eq (Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules ($ok + (& $rule 'S-1-3-0' 0x10000000)) -IsLink $false -AdminSids @())) 'CREATOR OWNER (applies to sub-items only): ignored'
+Assert ($null -eq (Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules ($ok + (& $rule 'S-1-1-0' 0x1F01FF $false)) -IsLink $false -AdminSids @())) 'a deny entry does not make it untrusted'
+Assert ((Get-LPDataRootProblem -OwnerSid 'S-1-5-32-544' -Rules ($ok + (& $rule 'S-1-1-0' 0x40000000)) -IsLink $false -AdminSids @()) -like '*S-1-1-0*') 'Everyone with generic write: not trusted'
+
+# ------------------------------------------------------------------------------------------------
 Write-Host 'Launch from a network folder'
 foreach ($fn in 'ConvertTo-LPQuotedArg', 'Get-LPForwardArgs', 'Test-LPNetworkPath', 'Get-LPSha256', 'Get-LPLaunchBootstrap') {
     $fnDef = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $false)

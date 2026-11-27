@@ -118,6 +118,7 @@ $LPEngineScript = {
     $script:LPVersion       = '1.0.0'
     $script:ScriptRoot      = $null
     $script:DataRoot        = $null
+    $script:DataRootWarning = $null
     $script:LogFile         = $null
     $script:LogQueue        = $null
     $script:LogToConsole    = $false
@@ -321,16 +322,82 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
         $script:LogToConsole = [bool]$Console
         Initialize-LPDataRoot
         if ($LogFile) { $script:LogFile = $LogFile } else { $script:LogFile = New-LPLogFile -Name $LogName }
+        if ($script:DataRootWarning) { Write-LPLog $script:DataRootWarning -Level Warn; $script:DataRootWarning = $null }
         return $script:LogFile
+    }
+
+    # Why a data folder can't be trusted, or $null. Only SYSTEM, Administrators, TrustedInstaller and
+    # administrator accounts may own it or have any right to change it; anything else could swap the job
+    # scripts that run as SYSTEM, or read the logs and backups.
+    function Get-LPDataRootProblem {
+        param([string]$OwnerSid, $Rules, [bool]$IsLink, [string[]]$AdminSids)
+        if ($IsLink) { return 'it is a link (reparse point)' }
+        $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') + @($AdminSids | Where-Object { $_ })
+        if ($trusted -notcontains $OwnerSid) { return "it is owned by $OwnerSid" }
+        # write data, append data, write extended attributes, delete child, write attributes, delete,
+        # change permissions, take ownership, generic all, generic write
+        $writeMask = [int64](0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)
+        foreach ($r in @($Rules)) {
+            if (-not $r -or -not $r.Allow) { continue }
+            # CREATOR OWNER only applies to what the (trusted) creators of sub-items create.
+            if ($r.Sid -eq 'S-1-3-0' -or $trusted -contains $r.Sid) { continue }
+            if (([int64]$r.Rights -band $writeMask) -ne 0) { return "$($r.Sid) can change it" }
+        }
+        return $null
+    }
+
+    function Get-LPLocalAdminSids {
+        $s = New-Object System.Collections.Generic.List[string]
+        try { $s.Add([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) } catch { }
+        try { foreach ($m in @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop)) { if ($m.SID) { $s.Add($m.SID.Value) } } } catch { }
+        return $s.ToArray()
+    }
+
+    function Get-LPFolderTrustProblem {
+        param([string]$Path)
+        try {
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+            $isLink = (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+            $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
+                    [pscustomobject]@{ Sid = $_.IdentityReference.Value; Allow = ($_.AccessControlType -eq 'Allow'); Rights = [int64]$_.FileSystemRights } })
+            return (Get-LPDataRootProblem -OwnerSid $owner -Rules $rules -IsLink $isLink -AdminSids (Get-LPLocalAdminSids))
+        }
+        catch { return "its permissions could not be read: $($_.Exception.Message)" }
     }
 
     function Initialize-LPDataRoot {
         $root = $script:DataRoot
-        if (-not (Test-Path -LiteralPath $root)) {
-            $null = New-Item -ItemType Directory -Path $root -Force
-            # Only SYSTEM and Administrators: logs and backups contain user names and profile data.
-            $r = Invoke-LPNative -FilePath (Join-Path $env:SystemRoot 'System32\icacls.exe') -Arguments @($root, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
-            if ($r.ExitCode -ne 0) { Write-LPLog "Could not restrict the permissions of $root : $($r.Output)" -Level Warn }
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            if (Test-Path -LiteralPath $root) {
+                $problem = Get-LPFolderTrustProblem -Path $root
+                if (-not $problem) { break }
+                # Moved aside unread: renaming touches nothing inside it and never follows a link.
+                $aside = '{0}.untrusted-{1:yyyyMMdd-HHmmss}' -f $root, (Get-Date)
+                [IO.Directory]::Move($root, $aside)
+                $script:DataRootWarning = "$root could not be trusted ($problem). It was moved to $aside without reading it, and a new folder was created."
+            }
+            # Created with its final permissions in one step: SYSTEM and Administrators only, owned by
+            # Administrators. Logs and backups contain user names and profile data.
+            $sec = New-Object System.Security.AccessControl.DirectorySecurity
+            $sec.SetAccessRuleProtection($true, $false)
+            foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+                $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+            }
+            $withOwner = $true
+            try { $sec.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'))) } catch { $withOwner = $false }
+            try { $null = [IO.Directory]::CreateDirectory($root, $sec) }
+            catch {
+                if (-not $withOwner) { throw }
+                $sec2 = New-Object System.Security.AccessControl.DirectorySecurity
+                $sec2.SetSecurityDescriptorSddlForm($sec.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access))
+                $null = [IO.Directory]::CreateDirectory($root, $sec2)
+            }
+            # CreateDirectory does nothing if the folder appeared in between: check again.
+            $problem = Get-LPFolderTrustProblem -Path $root
+            if (-not $problem) { break }
+            if ($attempt -eq 2) { throw "$root can't be made safe ($problem). Delete it as an administrator and start the tool again." }
         }
         foreach ($d in 'Logs', 'Backups', 'Jobs') {
             $p = Join-Path $root $d

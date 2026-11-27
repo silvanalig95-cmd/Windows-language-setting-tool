@@ -40,6 +40,63 @@ Requirements:
 - Windows PowerShell 5.1. The tool refuses to run in PowerShell 7, where the International module misbehaves.
 - No installs and no external modules.
 
+## Security and transparency
+
+Language Profile is a plain-text Windows PowerShell 5.1 script. It uses only components built into
+Windows, installs nothing, downloads nothing itself and sends no data anywhere.
+
+**What it is made of:** `LanguageProfile.ps1` (the tool, readable, unsigned), `LanguageProfile.cmd`
+(launcher) and `presets.json` (data, no code). No third-party software, modules or binaries.
+
+**Windows components it uses:**
+- Windows PowerShell 5.1 and .NET Framework (the window is WPF).
+- Microsoft's language cmdlets:
+  - International module: `Set-WinUserLanguageList`, `Set-Culture`, `Set-WinHomeLocation`, ...;
+  - LanguagePackManagement: `Install-Language`, `Uninstall-Language`, `Set-SystemPreferredUILanguage`;
+  - DISM `Add-WindowsPackage`, only with a local language pack folder.
+- Task Scheduler (ScheduledTasks module) and CIM/WMI: `Win32_OperatingSystem`, and `Win32_Process` to
+  see who owns `explorer.exe`, i.e. who is signed in.
+- `reg.exe` (load, unload and export registry hives), `icacls.exe` (permissions of its job folders) and
+  `notepad.exe` (the "Open log" button).
+
+**What it does not do:**
+- install software, services or drivers, or create anything that starts with Windows;
+- make network connections of its own. The only network traffic is Windows' own language pack download
+  (Windows Update/WSUS), and only when the display language is missing;
+- send telemetry. Logs and backups stay on the PC in `C:\ProgramData\LanguageProfile`, readable by
+  administrators only;
+- see or store passwords: admin credentials go into Windows' own UAC prompt;
+- change policies or anything outside the language settings listed under "Registry keys touched".
+
+**What security tools may notice, and why:**
+
+| Behaviour | Reason |
+|---|---|
+| `powershell.exe -ExecutionPolicy Bypass` | Lets the unsigned script run in that process only. The machine policy is unchanged; an enforced `AllSigned` policy still wins. |
+| `powershell.exe -EncodedCommand` | Passes a short loader without quoting problems: to the one-time tasks, and to the elevated side when started from a network folder. The loader starts the tool's own script from its job folder (or the hash-verified copy). |
+| Temporary scheduled tasks under `\LanguageProfile\` | One runs as SYSTEM to write the lock screen; one per signed-in user runs as that user with standard rights. Each is deleted right after it ran; leftovers of an interrupted run are removed at the next start. |
+| `Add-Type` (compiled by the built-in .NET C# compiler) | Declares four Windows API functions (`GetConsoleWindow`, `ShowWindow`, `AllowSetForegroundWindow`, `SetForegroundWindow`) to hide the console window and bring the tool window to the front. |
+| `reg.exe load` / `unload` of `NTUSER.DAT` files | Writes accounts that are not signed in (only if ticked) and the new-user template. |
+| WMI `GetOwner` on `explorer.exe` processes | Finds out who is signed in. |
+
+**Safeguards:**
+- Nothing is changed while anything is BLOCKED.
+- Every changed key is backed up first, and Restore writes it back exactly. Removed language packs are
+  the exception: they are not restored.
+- One run at a time (global mutex).
+- The window can't close while another user's profile is loaded.
+- `C:\ProgramData\LanguageProfile` is created with SYSTEM/Administrators-only permissions in one step,
+  owned by Administrators. On every start the tool checks it. If it is a link, owned by a non-admin, or
+  writable by anyone else, it is moved aside unread and a new one is created. Job folders give the
+  target user read access only, plus write access to their `out` folder.
+- A start from a network folder runs a SHA-256-verified copy from an admin-only folder.
+
+**For a rollout:**
+- Have IT security review the script.
+- Sign it with the company's code-signing certificate, so it also runs under `AllSigned` and EDR rules
+  can trust it by signature.
+- Keep it on a read-only share.
+
 ## Quick start
 
 1. Double-click `LanguageProfile.cmd` and confirm the UAC prompt. Any administrator account works,
