@@ -62,7 +62,7 @@ $rl = @(
     (New-LPLine 'OK' 'Write the Default profile (new users): Done'), (New-LPLine 'OK' 'Apply to CONTOSO\j.doe: Done' @("applied in the user's session")),
     (New-LPLine 'OK' 'Uninstall other language packs: Done'),
     (New-LPLine 'Info' 'Sign out and in again (display language): CONTOSO\j.doe'),
-    (New-LPLine 'Info' 'Restart needed: the lock/welcome screen changed, language packs were removed'),
+    (New-LPLine 'Info' 'Restart needed: the lock/welcome screen changed (Windows loads its language and keyboard at startup), language packs were removed (Windows finishes removing them during the restart)'),
     (New-LPLine 'Info' 'Backup: C:\ProgramData\LanguageProfile\Backups\20261127-094212_apply'),
     (New-LPLine 'Info' 'Log: C:\ProgramData\LanguageProfile\Logs\LanguageProfile_20261127-094212_Apply_5120.log'))
 $res['Result'] = & $conv $rl

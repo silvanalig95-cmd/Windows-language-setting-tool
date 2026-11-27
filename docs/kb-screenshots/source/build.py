@@ -273,7 +273,7 @@ write('3-confirm', chrome(2, HINT2, 'Preview and apply', apply_body(pv, True, LO
 
 # 4 Restart required: result + dialog + banner
 res = report(data['Result'])
-why = 'Needed because the lock/welcome screen changed, language packs were removed.'
+why = 'Needed because the lock/welcome screen changed (Windows loads its language and keyboard at startup), language packs were removed (Windows finishes removing them during the restart).'
 dlg = f"""<div class="dlg" style="left:310px;top:200px;width:640px">{titlebar('Language Profile - restart required', dialog=True)}
 <div id="ann-why" style="background:#E65100;padding:12px 16px"><div style="color:#fff;font-size:19px;font-weight:600">RESTART REQUIRED</div><div style="color:#fff;margin-top:2px">{e(why)}</div></div>
 <div style="padding:12px 16px">
@@ -282,7 +282,7 @@ dlg = f"""<div class="dlg" style="left:310px;top:200px;width:640px">{titlebar('L
 <div style="font-family:'Liberation Mono',monospace;font-size:11.5px;white-space:pre-wrap;color:#263238;line-height:1.4;border:1px dotted #999;padding:4px">{e(data['ResultText'])}</div></div>
 <div style="background:#F2F5F9;border-top:1px solid #D5DDE8;padding:10px 14px;display:flex;justify-content:flex-end">
 <span class="btn" id="ann-now" style="min-width:130px;padding:7px 18px;margin-right:10px">Restart now</span><span class="btn" id="ann-later" style="min-width:130px;padding:7px 18px;font-weight:600;border:2px solid #0078D4">Restart later</span></div></div>"""
-banner = 'RESTART REQUIRED to finish (the lock/welcome screen changed, language packs were removed). Until then the lock screen and the language packs still show the old state.'
+banner = 'RESTART REQUIRED to finish (the lock/welcome screen changed (Windows loads its language and keyboard at startup), language packs were removed (Windows finishes removing them during the restart)). Until then the lock screen and the language packs still show the old state.'
 write('4-restart', chrome(4, HINT4, 'Preview and apply', apply_body(res, False, LOG_APPLY), 'Apply finished.', banner=banner, overlay=dlg))
 
 # 5 Status tab

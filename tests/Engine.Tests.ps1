@@ -187,6 +187,29 @@ Assert (@($r.Items | Where-Object { $_.Id -eq 'reboot' -and $_.State -eq 'Blocke
 $snap = New-FakeSnapshot -PendingReboot $true
 $r = Test-LPReadiness -Snapshot $snap -Selection $std
 Assert ($r.CanApply -and @($r.Items | Where-Object { $_.Id -eq 'reboot' -and $_.State -eq 'Warn' }).Count -eq 1) 'pending restart only warns when nothing is installed'
+Assert ((@($r.BlockedParts) -contains 'pack') -eq $false) 'nothing blocked without a pack install'
+# Pending reboot + pack needed: the cascade blocks the accounts, the machine option stays ready
+$snap = New-FakeSnapshot -Installed @('de-DE') -Full @('de-DE') -PendingReboot $true -SysUi 'de-DE'
+$r = Test-LPReadiness -Snapshot $snap -Selection $std
+Assert ((@($r.BlockedParts) -contains 'pack') -and (@($r.BlockedParts) -contains 'lockscreen') -and (Eq $r.ReadyParts @('machine'))) 'pending restart + pack install: pack and accounts blocked, machine option ready'
+# Uninstall on (the default) with nothing to remove: a pending restart must not block (field report)
+$un = New-LPSelection -DisplayLanguage 'en-US' -RegionalFormat 'de-CH' -GeoId 223 -Keyboards @('00000807') -TargetIds @('user:S-1-5-21-1-2-3-1001', 'lockscreen', 'newusers') -UninstallOthers $true
+$r = Test-LPReadiness -Snapshot (New-FakeSnapshot -PendingReboot $true) -Selection $un
+Assert ($r.CanApply -and -not (@($r.AllParts) -contains 'uninstall') -and -not $r.UninstallDeferred) 'uninstall on, no other packs, restart pending: can apply, nothing to uninstall'
+$r = Test-LPReadiness -Snapshot (New-FakeSnapshot) -Selection $un
+Assert (-not (@($r.AllParts) -contains 'uninstall')) 'uninstall is no part when there is no other pack'
+# Other packs + pending restart: everything else applies now, the packs wait for a run after the restart
+$snap = New-FakeSnapshot -Installed @('en-US', 'de-DE') -Full @('en-US', 'de-DE') -PendingReboot $true
+$r = Test-LPReadiness -Snapshot $snap -Selection $un
+$plan = New-LPPlan -Snapshot $snap -Selection $un -Readiness $r
+Assert ($r.CanApply -and $r.UninstallDeferred -and (Eq $r.UninstallPacks @('de-DE')) -and -not (@($r.AllParts) -contains 'uninstall')) 'other packs + restart pending: can apply, uninstall deferred'
+Assert (@($r.Items | Where-Object { $_.Id -eq 'uninstall' -and $_.State -eq 'Warn' -and $_.Title -like '*after the next restart*de-DE*' }).Count -eq 1) 'readiness says the packs are removed after the restart'
+Assert (@($r.Items | Where-Object { $_.Id -eq 'reboot' -and $_.State -eq 'Warn' -and (@($_.Detail) -join ' ') -like '*NOT removed in this run*' }).Count -eq 1) 'restart item says what is held back'
+Assert (@($plan.Steps | Where-Object { $_.Kind -eq 'Uninstall' }).Count -eq 0 -and (Eq $plan.DeferredPacks @('de-DE')) -and $plan.Executable) 'plan skips the uninstall and lists the deferred packs'
+Assert (@($plan.Lines | Where-Object { $_.Text -like 'Not removed in this run*de-DE*' }).Count -eq 1) 'preview shows the deferred packs'
+Assert ((Get-LPPlanSummaryText -Plan $plan -Snapshot $snap) -match 'NOT removed in this run') 'confirmation mentions the deferred packs'
+$r = Test-LPReadiness -Snapshot (New-FakeSnapshot -Installed @('en-US', 'de-DE') -Full @('en-US', 'de-DE')) -Selection $un
+Assert ((@($r.AllParts) -contains 'uninstall') -and -not $r.UninstallDeferred) 'no restart pending: packs are uninstalled in this run'
 
 # Unknown keyboard
 $bad = New-LPSelection -DisplayLanguage 'en-US' -RegionalFormat 'de-CH' -Keyboards @('A0000807') -TargetIds @('lockscreen')

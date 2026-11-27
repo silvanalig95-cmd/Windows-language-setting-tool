@@ -1790,7 +1790,14 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
         if ($packNeeded -and $sp.Count -gt 0) { $allParts.Add('pack') }
         if ($Selection.BlockRemoteKeyboard) { $allParts.Add('machine') }
         if ($Selection.SetSystemLocale) { $allParts.Add('syslocale') }
-        if ($Selection.UninstallOthers) { $allParts.Add('uninstall') }
+        # Uninstalling is a part only when there is a pack to remove. While Windows waits for a restart,
+        # packs are not removed (servicing on top of a pending restart is unreliable): the rest is applied
+        # now, and a run after the restart removes them.
+        $restartPending = [bool]($Snapshot.Machine.PendingReboot -and $Snapshot.Machine.PendingReboot.Pending)
+        $uninstallPacks = @()
+        if ($Selection.UninstallOthers) { $uninstallPacks = @(Get-LPOtherLanguagePacks -Snapshot $Snapshot -DisplayLanguage $disp -KeepSystemUILanguage (-not $wantLock)) }
+        $uninstallDeferred = ($uninstallPacks.Count -gt 0 -and $caps.UninstallLanguage -and $restartPending)
+        if ($uninstallPacks.Count -gt 0 -and $caps.UninstallLanguage -and -not $restartPending) { $allParts.Add('uninstall') }
         $everything = @($allParts.ToArray() + 'all')
 
         # 1. Something selected
@@ -1959,14 +1966,20 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
         }
 
         # 8. Environment: pending restart
+        # Windows waits for a restart (usually after updates). Installing or removing a language pack on
+        # top of that is unreliable, so only that is held back; language settings are written normally.
         $pr = $Snapshot.Machine.PendingReboot
-        if ($pr -and $pr.Pending) {
-            $servicing = @(@('pack', 'uninstall', 'syslocale') | Where-Object { $allParts.Contains($_) })
-            if ($servicing.Count -gt 0) {
-                & $add 'reboot' 'A restart is pending - restart first' 'Blocked' $pr.Reasons @('Restart the PC, then run this tool again. (Installing or removing language packs on top of a pending restart is unreliable.)') $servicing
+        if ($restartPending) {
+            $why = @($pr.Reasons | ForEach-Object { 'Windows reports: ' + $_ })
+            if ($allParts.Contains('pack')) {
+                & $add 'reboot' "A restart is pending - restart first: the display language $disp has to be installed" 'Blocked' (
+                    $why + "Windows can't install a language pack reliably while it waits for a restart. Without the display language, the account settings can't be applied either.") @(
+                    'Restart the PC (Start > Power > Restart, or Update and restart), then run this tool again.') @('pack')
             }
             else {
-                & $add 'reboot' 'A restart is pending' 'Warn' ($pr.Reasons + 'The settings can be applied; restart the PC afterwards.') $null $null
+                $d = $why + 'Nothing is blocked by it: the language settings are applied normally. Restart the PC afterwards anyway.'
+                if ($uninstallDeferred) { $d += ('Only the other language packs are NOT removed in this run (' + (Format-LPLanguageNames $uninstallPacks) + '). Run the tool again after the restart to remove them.') }
+                & $add 'reboot' 'A restart is pending (Windows is waiting for one, e.g. after updates)' 'Warn' $d $null $null
             }
         }
 
@@ -2038,11 +2051,16 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             else { & $add 'syslocale' "System locale will be set to $($sl.Name) (was $($Snapshot.Languages.SystemLocale))" 'Auto' @('Needs a restart. Programs that are not Unicode may show garbled text if they expect another code page.') $null $null }
         }
         if ($Selection.UninstallOthers) {
-            $remove = @(Get-LPOtherLanguagePacks -Snapshot $Snapshot -DisplayLanguage $disp -KeepSystemUILanguage (-not $wantLock))
+            $remove = $uninstallPacks
             $removeText = Format-LPLanguageNames $remove
             if ($remove.Count -eq 0) {
                 & $add 'uninstall' ('Uninstall other language packs: there are none - {0} is the only display language pack on this PC' -f $disp) 'OK' @(
                     'A display language pack is the translated Windows interface (Settings shows "language pack" under the language). Languages that are only in a language list, for example English (United Kingdom) without a pack, are not packs. The profile removes them from the lists of the selected accounts anyway (see the preview).') $null $null
+            }
+            elseif ($uninstallDeferred) {
+                & $add 'uninstall' ('Language packs to uninstall after the next restart: ' + $removeText) 'Warn' @(
+                    'A restart is pending, so they are not removed in this run. Everything else is applied now.',
+                    'Restart the PC, then run the tool again to remove them (for the whole PC, all users).') $null $null
             }
             elseif (-not $caps.UninstallLanguage) {
                 # Not a blocker: the packs only stay installed. The language lists are cleaned up anyway.
@@ -2091,6 +2109,8 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             CanApply           = (-not $hasBlocked -and -not $nothing)
             CanApplyReadyParts = ($hasBlocked -and $ready.Count -gt 0)
             PackNeeded         = [bool]$packNeeded
+            UninstallDeferred  = [bool]$uninstallDeferred
+            UninstallPacks     = @($uninstallPacks)
             PackMethod         = $packMethod
             PackCab            = $packCab
         }
@@ -2403,7 +2423,7 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             $steps.Add([pscustomobject]@{ Kind = 'InstallPack'; Part = 'pack'; Title = "Install display language pack $($Selection.DisplayLanguage)"; Method = $Readiness.PackMethod; Cab = $Readiness.PackCab })
             $lines.Add((New-LPLine 'Heading2' 'Language pack'))
             $lines.Add((New-LPLine 'Install' ("Display language pack $($Selection.DisplayLanguage)" + $(if ($Readiness.PackMethod -eq 'Source') { " from $($Readiness.PackCab)" } else { ' via Install-Language (Windows Update/WSUS, 10+ minutes)' }))))
-            $restart.Add('a display language pack was installed')
+            $restart.Add('the display language pack is installed (Windows finishes the installation during the restart)')
         }
         $machineLines = New-Object System.Collections.Generic.List[object]
         if ((& $has 'lockscreen') -and $Snapshot.Capabilities.SetSystemPreferredUILanguage) {
@@ -2418,7 +2438,7 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             $steps.Add([pscustomobject]@{ Kind = 'SystemLocale'; Part = 'syslocale'; Title = "Set system locale to $($Selection.SystemLocale)" })
             if ($Snapshot.Languages.SystemLocale -ne $Selection.SystemLocale) {
                 $machineLines.Add((New-LPLine 'Set' "System locale (non-Unicode programs): $($Selection.SystemLocale)   (was $($Snapshot.Languages.SystemLocale))"))
-                $restart.Add('the system locale changed')
+                $restart.Add('the system locale changes (Windows reads it only at startup)')
             }
         }
         if ($machineLines.Count -gt 0) { $lines.Add((New-LPLine 'Heading2' 'This PC')); foreach ($m in $machineLines) { $lines.Add($m) } }
@@ -2432,7 +2452,7 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             $steps.Add([pscustomobject]@{ Kind = 'SystemAccounts'; Part = 'lockscreen'; Title = 'Copy to LocalService and NetworkService' })
             $lines.Add((New-LPLine 'Heading2' 'Lock/welcome screen and system accounts (HKU\.DEFAULT, S-1-5-19, S-1-5-20)'))
             foreach ($l in (Get-LPTargetChangeLines -State $Snapshot.LockScreen.State -Selection $Selection -Layouts $layouts -Kind 'LockScreen' -SystemUILanguage $sysUi)) { $lines.Add($l) }
-            $restart.Add('the lock/welcome screen changed')
+            $restart.Add('the lock/welcome screen changes (Windows loads its language and keyboard at startup)')
         }
         if (& $has 'newusers') {
             $steps.Add([pscustomobject]@{ Kind = 'NewUsers'; Part = 'newusers'; Title = 'Write the Default profile (new users)'; HivePath = $Snapshot.NewUsers.HivePath })
@@ -2459,8 +2479,14 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
                 $steps.Add([pscustomobject]@{ Kind = 'Uninstall'; Part = 'uninstall'; Title = 'Uninstall other language packs'; Languages = $remove })
                 $lines.Add((New-LPLine 'Heading2' 'Language packs'))
                 foreach ($r in $remove) { $lines.Add((New-LPLine 'Remove' ('Language pack {0} (Uninstall-Language, whole PC)' -f (Format-LPLanguageNames @($r))))) }
-                $restart.Add('language packs were removed')
+                $restart.Add('language packs were removed (Windows finishes removing them during the restart)')
             }
+        }
+        $deferred = @()
+        if ($Readiness.PSObject.Properties['UninstallDeferred'] -and $Readiness.UninstallDeferred -and $steps.Count -gt 0) {
+            $deferred = @($Readiness.UninstallPacks)
+            $lines.Add((New-LPLine 'Heading2' 'Language packs'))
+            $lines.Add((New-LPLine 'Info' ('Not removed in this run, because a restart is pending: ' + (Format-LPLanguageNames $deferred)) @('Restart the PC, then run the tool again to remove them.')))
         }
         if ($steps.Count -gt 0) {
             $lines.Add((New-LPLine 'Heading2' 'Afterwards'))
@@ -2479,6 +2505,7 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
             Executable     = ($steps.Count -gt 0)
             PredictRestart = @($restart | Select-Object -Unique)
             PredictSignOut = $signOut.ToArray()
+            DeferredPacks  = $deferred
         }
     }
 
@@ -2494,6 +2521,9 @@ yo-NG|Yoruba (Nigeria)|LIP|en-US
         $txt = "Display language: $($s.DisplayLanguage)`nRegional format: $($s.RegionalFormat) / GeoId $($s.GeoId)`nKeyboard(s): $(@($s.Keyboards) -join ', ')`n`nApply to: $(if ($who.Count) { $who -join ', ' } else { '(machine options only)' })"
         if (@($Plan.Steps | Where-Object { $_.Kind -eq 'InstallPack' }).Count -gt 0) { $txt += "`n`nThe display language pack will be installed first (can take 10+ minutes)." }
         if ($Plan.ReadyPartsOnly -and @($Plan.SkippedParts).Count -gt 0) { $txt += "`n`nPARTIAL: blocked parts are skipped and stay unchanged." }
+        if ($Plan.PSObject.Properties['DeferredPacks'] -and @($Plan.DeferredPacks).Count -gt 0) {
+            $txt += "`n`nA restart is pending, so these language packs are NOT removed in this run: " + (Format-LPLanguageNames @($Plan.DeferredPacks)) + '. Run the tool again after the restart to remove them.'
+        }
         $un = @($Plan.Steps | Where-Object { $_.Kind -eq 'Uninstall' } | Select-Object -First 1)
         if ($un.Count -gt 0) {
             $txt += "`n`nUNINSTALLS these display language packs from the whole PC (all users): " + (Format-LPLanguageNames @($un[0].Languages)) + ". Restore does not bring them back. To keep them, click No and untick 'Uninstall other language packs'."
@@ -3162,7 +3192,7 @@ finally {
                 switch ($step.Kind) {
                     'InstallPack' {
                         $r = Install-LPLanguagePack -Tag $sel.DisplayLanguage -Method $step.Method -Cab $step.Cab -Build $Snapshot.Os.Build -Sync $Sync
-                        if ($r.Status -eq 'Installed') { & $addResult $step 'Done' ''; $restartReasons.Add('the display language pack was installed') }
+                        if ($r.Status -eq 'Installed') { & $addResult $step 'Done' ''; $restartReasons.Add('the display language pack was installed (Windows finishes the installation during the restart)') }
                         elseif ($r.Status -eq 'Cancelled') { $cancelled = $true; & $addResult $step 'Cancelled' 'Cancelled by the user. Nothing else was changed.' }
                         else {
                             $blockedByPack = $true
@@ -3184,7 +3214,7 @@ finally {
                         if (-not (@($script:CurrentBackup.Manifest.Entries | Where-Object { $_.Kind -eq 'Machine' }).Count)) { Backup-LPMachine -Snapshot $Snapshot }
                         if ($Snapshot.Languages.SystemLocale -ne $sel.SystemLocale) {
                             Set-WinSystemLocale -SystemLocale $sel.SystemLocale
-                            $restartReasons.Add('the system locale changed')
+                            $restartReasons.Add('the system locale changed (Windows reads it only at startup)')
                         }
                         & $addResult $step 'Done' ''
                     }
@@ -3193,7 +3223,7 @@ finally {
                         $ctx.Reference = $r.Reference
                         $ctx.ReferenceBackup = $r.Backup
                         & $addResult $step 'Done' ''
-                        if ($step.KeepLockScreen) { $restartReasons.Add('the lock/welcome screen changed') }
+                        if ($step.KeepLockScreen) { $restartReasons.Add('the lock/welcome screen changed (Windows loads its language and keyboard at startup)') }
                     }
                     'SystemAccounts' {
                         if (-not $ctx.Reference) { throw 'No reference available.' }
@@ -3289,7 +3319,7 @@ finally {
                     'Uninstall' {
                         $f = @(Uninstall-LPLanguagePacks -Languages $step.Languages -Sync $Sync)
                         if ($f.Count -gt 0) { & $addResult $step 'Warning' ('Not removed: ' + ($f -join ', ')) } else { & $addResult $step 'Done' '' }
-                        if ($f.Count -lt @($step.Languages).Count) { $restartReasons.Add('language packs were removed') }
+                        if ($f.Count -lt @($step.Languages).Count) { $restartReasons.Add('language packs were removed (Windows finishes removing them during the restart)') }
                     }
                     default { throw "Unknown step $($step.Kind)" }
                 }
@@ -3333,7 +3363,7 @@ finally {
         }
 
         $pr = Get-LPPendingReboot
-        if ($pr.Pending -and -not $restartReasons.Count) { $restartReasons.Add('Windows reports a pending restart') }
+        if ($pr.Pending -and -not $restartReasons.Count) { $restartReasons.Add('Windows itself was already waiting for a restart (e.g. after updates)') }
         $restartNeeded = ($restartReasons.Count -gt 0) -and -not $cancelled -and -not $blockedByPack
         $partial = ($Plan.ReadyPartsOnly -and @($Plan.SkippedParts).Count -gt 0)
         $done = @($results | Where-Object { $_.Status -eq 'Done' -or $_.Status -eq 'Warning' }).Count
@@ -3365,6 +3395,9 @@ finally {
             $summary.Add((New-LPLine $lvl ('{0}: {1}' -f $r.Title, $r.Status) @($r.Message)))
         }
         if (-not $cancelled -and -not $blockedByPack) {
+            if ($Plan.PSObject.Properties['DeferredPacks'] -and @($Plan.DeferredPacks).Count -gt 0) {
+                $summary.Add((New-LPLine 'Warn' ('Language packs not removed in this run, because a restart was pending: ' + (Format-LPLanguageNames @($Plan.DeferredPacks))) @('Restart the PC, then run the tool again to remove them.')))
+            }
             if ($signOut.Count -gt 0) { $summary.Add((New-LPLine 'Info' ('Sign out and in again (display language): ' + ($signOut -join ', ')))) }
             if ($nextSignIn.Count -gt 0) { $summary.Add((New-LPLine 'Info' ('Active at their next sign-in: ' + ($nextSignIn -join ', ')))) }
             if ($restartNeeded) { $summary.Add((New-LPLine 'Info' ('Restart needed: ' + (@($restartReasons | Select-Object -Unique) -join ', ')))) }
@@ -4092,6 +4125,10 @@ function Update-LPUiReadiness {
     if ($others.Count -eq 0) { $g.TxtUninstallList.Text = 'On this PC: no other display language pack is installed - nothing to uninstall.' }
     elseif (-not $g.ChkUninstall.IsChecked) { $g.TxtUninstallList.Text = 'Off - these stay installed: ' + (Format-LPLanguageNames $others) }
     elseif ($g.Snapshot.Capabilities -and -not $g.Snapshot.Capabilities.UninstallLanguage) { $g.TxtUninstallList.Text = 'Cannot be uninstalled automatically on this Windows version (they stay installed): ' + (Format-LPLanguageNames $others) }
+    elseif ($ready.UninstallDeferred) {
+        $g.TxtUninstallList.Text = 'A restart is pending: removed on the next run after the restart: ' + (Format-LPLanguageNames $others)
+        $g.TxtUninstallList.Foreground = Get-LPBrush '#B26A00'
+    }
     else {
         $g.TxtUninstallList.Text = 'Will be UNINSTALLED on this PC: ' + (Format-LPLanguageNames $others)
         $g.TxtUninstallList.Foreground = Get-LPBrush '#B71C1C'

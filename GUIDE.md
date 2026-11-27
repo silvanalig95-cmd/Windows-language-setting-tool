@@ -259,6 +259,14 @@ The result says what is still needed:
 Until the restart, the lock screen and the language packs still show the old state. The user's own
 language list and keyboards are already changed.
 
+Why a restart is needed (the result names the reasons):
+
+- **The lock/welcome screen changed:** Windows loads the sign-in screen's language and keyboard at startup.
+- **A language pack was installed or removed:** Windows finishes this during the restart.
+- **The system locale changed:** Windows reads it only at startup.
+
+The user's own settings need no restart. They are active right away, or after sign-out and sign-in.
+
 ---
 
 ## 8. After applying: what the user sees
@@ -317,19 +325,25 @@ to change them: section 3.
 3. **A restart is part of it.** The lock screen and installed or removed language packs show only after a
    restart. The tool never restarts on its own or by pressing Enter: you choose "Restart now" or restart
    later yourself. Plan it with the user.
-4. **Policies win.** If a GPO or Intune policy enforces a language, readiness shows **BLOCKED** with the
+4. **"A restart is pending" before you apply** means Windows itself is waiting for a restart, usually
+   after updates. It holds back only installing or removing language packs, because Windows can't do
+   that reliably until it has restarted.
+   - If the display language pack must be installed, the run is BLOCKED: restart first.
+   - Otherwise it is only a warning: everything is applied, and leftover packs are removed by a run
+     after the restart.
+5. **Policies win.** If a GPO or Intune policy enforces a language, readiness shows **BLOCKED** with the
    policy name and who has to change it. The tool never changes policies.
-5. **Managed devices:** security software or AppLocker can stop the step that runs inside the user's
+6. **Managed devices:** security software or AppLocker can stop the step that runs inside the user's
    session. The tool then writes the settings directly into the user's profile. They are still applied,
    but become active only after sign-out and sign-in. The result shows a warning with the reason. This is
    not an error.
-6. **Language pack downloads** need Windows Update. On WSUS-only PCs they can fail (section 15).
-7. **One run at a time** per PC. A second window, or an Intune run at the same time, is refused.
-8. **Running it twice is safe.** The same profile gives the same result. Nothing piles up.
-9. **The settings are not locked.** A user can still add a keyboard in Settings on purpose. Run the tool
+7. **Language pack downloads** need Windows Update. On WSUS-only PCs they can fail (section 15).
+8. **One run at a time** per PC. A second window, or an Intune run at the same time, is refused.
+9. **Running it twice is safe.** The same profile gives the same result. Nothing piles up.
+10. **The settings are not locked.** A user can still add a keyboard in Settings on purpose. Run the tool
    again, or let Intune re-apply it (section 14).
-10. **Big Windows feature updates** have not been tested yet. After one, check the PC on the Status tab.
-11. **Backups and logs** are in `C:\ProgramData\LanguageProfile`. Only administrators can open that
+11. **Big Windows feature updates** have not been tested yet. After one, check the PC on the Status tab.
+12. **Backups and logs** are in `C:\ProgramData\LanguageProfile`. Only administrators can open that
     folder, because the files contain user names.
 
 ---
@@ -399,7 +413,8 @@ All parameters and details: README.md, "Command line".
 | Nothing happens after the admin prompt, or "stopped before its window opened" | The elevated part couldn't start. | Look at the newest log (section 17). As a workaround, copy the folder to the local disk (for example `C:\LP`) and start it from there. |
 | "could not be started from the network folder: ... was changed after it was copied" | A file changed between the copy and the admin prompt. | Start the tool again. |
 | "Language Profile is already running on this PC" | Another window or an Intune/SCCM run is active. | Wait until it has finished. |
-| BLOCKED: "A restart is pending - restart first" | Windows waits for a restart (often after updates). Installing or removing language packs on top of that is unreliable. | Restart, then run the tool again. |
+| BLOCKED: "A restart is pending - restart first: the display language ... has to be installed" | Windows waits for a restart (often after updates). The display language pack is missing, and Windows can't install it reliably until it has restarted. | Restart, then run the tool again. |
+| WARNING: "A restart is pending" | Windows waits for a restart. Nothing is blocked: the language settings are applied normally. Only the removal of other language packs waits for a run after the restart. | Apply as usual. Restart, then run the tool again if it lists packs to remove. |
 | BLOCKED: display language pack missing / "install manually" | The language can't be installed automatically (single-language Windows edition, or a language that only exists as an add-on). | Follow the steps shown in the item, or choose another display language. |
 | Install fails with **0x800f0954** | WSUS blocks the download from Windows Update. | The message names the GPO "Specify settings for optional component installation and component repair". Or use the "Language pack source folder" option with the ISO. |
 | BLOCKED: a policy enforces a language | A GPO or Intune profile sets the language. | Whoever owns the policy must change it. The item shows the policy path (`gpresult /h report.html` helps). |
@@ -465,7 +480,7 @@ When you report a problem, please send:
 - Tested on a Windows 11 Enterprise 25H2 company device: the status and preview, the lock screen and new
   users, and removing a leftover English (UK) language.
 - The step inside a signed-in user's session can be blocked on managed devices. The fallback for that
-  case (section 11, point 5) is new and still being tested.
+  case (section 11, point 6) is new and still being tested.
 - Windows 10 22H2, starting from a network folder and the new step bar are not tested on a real PC yet.
 - The full test list is in `tests/VM-TestPlan.md`.
 
